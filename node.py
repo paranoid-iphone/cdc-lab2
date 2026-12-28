@@ -137,7 +137,38 @@ def deliver(message):
     show(message)
 
 
-HANDLERS = {"chat": receive_chat}
+# ---------- Replicated store ----------
+
+store = {}                                      # key -> list of versions {"value", "vc"} that do not replace each other
+used = {}                                       # key -> largest own counter ever used for this key
+
+
+def covers(x, y):
+    """True if clock x is equal to y or after it."""
+    return all(x.get(n, 0) >= count for n, count in y.items())
+
+
+def put(key, value, context):
+    with lock:
+        used[key] = max(used.get(key, 0), context.get(NODE_ID, 0)) + 1
+        version = {"value": value, "vc": {**context, NODE_ID: used[key]}}
+        add_version(key, version)
+        broadcast("kv", {"key": key, "version": version})
+        return version
+
+
+def add_version(key, new):
+    versions = store.get(key, [])
+    if any(covers(old["vc"], new["vc"]) for old in versions):
+        return                                  # we already have this version or a later one
+    store[key] = [old for old in versions if not covers(new["vc"], old["vc"])] + [new]
+
+
+def receive_kv(sender, data):
+    add_version(data["key"], data["version"])
+
+
+HANDLERS = {"chat": receive_chat, "kv": receive_kv}
 
 
 # ---------- HTTP ----------
@@ -163,6 +194,10 @@ class Handler(BaseHTTPRequestHandler):
             with lock:
                 messages = list(log)
             return self.reply(200, {"messages": messages})
+        if self.path.startswith("/kv/"):
+            with lock:
+                versions = list(store.get(self.path[len("/kv/"):], []))
+            return self.reply(200, {"versions": versions})
         self.reply(404, {"error": "not found"})
 
     def do_POST(self):
@@ -173,6 +208,9 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(404, {"error": "not found"})
 
     def do_PUT(self):
+        if self.path.startswith("/kv/"):
+            body = self.body()
+            return self.reply(200, put(self.path[len("/kv/"):], body["value"], body.get("context") or {}))
         self.reply(404, {"error": "not found"})
 
     def log_message(self, *args):
