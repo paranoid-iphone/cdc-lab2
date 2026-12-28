@@ -149,6 +149,10 @@ def covers(x, y):
     return all(x.get(n, 0) >= count for n, count in y.items())
 
 
+def is_clock(x):
+    return isinstance(x, dict) and all(type(count) is int and count >= 0 for count in x.values())
+
+
 def put(key, value, context):
     with lock:
         used[key] = max(used.get(key, 0), context.get(NODE_ID, 0)) + 1
@@ -178,7 +182,7 @@ snapshots = {}                                  # id -> {"balance", "in_flight",
 def transfer(to, amount):
     """Returns an error text, or None if the money left."""
     global balance
-    if to not in channels:
+    if not isinstance(to, str) or to not in channels:
         return "unknown node"
     if type(amount) is not int or amount <= 0:
         return "amount must be a positive integer"
@@ -240,7 +244,12 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def body(self):
-        return json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or "{}")
+        """The JSON object in the request, or {} if there is none (then the required fields are missing: 400)."""
+        try:
+            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or "{}")
+        except ValueError:
+            return {}
+        return body if isinstance(body, dict) else {}
 
     def do_GET(self):
         if self.path == "/health":
@@ -264,10 +273,13 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/internal":
             return self.reply(200 if receive(self.body()) else 409, {})
         if self.path == "/say":
-            return self.reply(200, say(self.body()["text"]))
+            text = self.body().get("text")
+            if not isinstance(text, str):
+                return self.reply(400, {"error": "text must be a string"})
+            return self.reply(200, say(text))
         if self.path == "/transfer":
             body = self.body()
-            error = transfer(body["to"], body["amount"])
+            error = transfer(body.get("to"), body.get("amount"))
             return self.reply(400, {"error": error}) if error else self.reply(200, {})
         if self.path == "/snapshot":
             return self.reply(200, {"id": start_snapshot()})
@@ -276,7 +288,10 @@ class Handler(BaseHTTPRequestHandler):
     def do_PUT(self):
         if self.path.startswith("/kv/"):
             body = self.body()
-            return self.reply(200, put(self.path[len("/kv/"):], body["value"], body.get("context") or {}))
+            context = body.get("context") or {}
+            if "value" not in body or not is_clock(context):    # a broken clock would spread to all nodes
+                return self.reply(400, {"error": "value is required, context must map nodes to counters"})
+            return self.reply(200, put(self.path[len("/kv/"):], body["value"], context))
         self.reply(404, {"error": "not found"})
 
     def log_message(self, *args):
