@@ -1,6 +1,6 @@
 # Notes
 
-Team: Your Name, Partner Name
+Team: Zakharov Aleksei, IT-2402 (solo)
 
 **How to run my image:**
 
