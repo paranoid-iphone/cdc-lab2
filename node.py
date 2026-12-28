@@ -85,14 +85,25 @@ def receive(message):
 # ---------- Chat ----------
 
 lamport = 0
+vector = {}                                     # vector clock of this node, a missing counter means 0
 log = []                                        # messages in the order this node shows them
+
+
+def merge_clocks(x, y):
+    return {n: max(x.get(n, 0), y.get(n, 0)) for n in x.keys() | y.keys()}
+
+
+def tick():
+    """Count one event (sending or receiving) of this node in the vector clock."""
+    vector[NODE_ID] = vector.get(NODE_ID, 0) + 1
 
 
 def say(text):
     global lamport
     with lock:
         lamport += 1
-        message = {"text": text, "from": NODE_ID, "lamport": lamport}
+        tick()
+        message = {"text": text, "from": NODE_ID, "lamport": lamport, "vc": dict(vector)}
         log.append(message)
         broadcast("chat", message)
         return message
@@ -101,6 +112,8 @@ def say(text):
 def receive_chat(sender, message):
     global lamport
     lamport = max(lamport, message["lamport"]) + 1
+    vector.update(merge_clocks(vector, message["vc"]))
+    tick()
     log.append(message)
 
 
