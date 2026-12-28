@@ -87,6 +87,8 @@ def receive(message):
 lamport = 0
 vector = {}                                     # vector clock of this node, a missing counter means 0
 log = []                                        # messages in the order this node shows them
+shown = {}                                      # how many messages from each node are in the log
+waiting = []                                    # (message, seen) that arrived before something they depend on
 
 
 def merge_clocks(x, y):
@@ -104,17 +106,35 @@ def say(text):
         lamport += 1
         tick()
         message = {"text": text, "from": NODE_ID, "lamport": lamport, "vc": dict(vector)}
-        log.append(message)
-        broadcast("chat", message)
+        seen = dict(shown)                      # what the author could see, without the message itself
+        show(message)
+        broadcast("chat", {"message": message, "seen": seen})
         return message
 
 
-def receive_chat(sender, message):
+def show(message):
+    log.append(message)
+    shown[message["from"]] = shown.get(message["from"], 0) + 1
+
+
+def receive_chat(sender, data):
+    """Keep the message aside, then show everything whose causes are already in the log."""
+    waiting.append((data["message"], data["seen"]))
+    while True:
+        ready = [w for w in waiting if all(shown.get(n, 0) >= count for n, count in w[1].items())]
+        if not ready:
+            return
+        waiting.remove(ready[0])                # only one: check again after every message that is shown
+        deliver(ready[0][0])
+
+
+def deliver(message):
+    """The message counts as received now, not when it came from the network."""
     global lamport
     lamport = max(lamport, message["lamport"]) + 1
     vector.update(merge_clocks(vector, message["vc"]))
     tick()
-    log.append(message)
+    show(message)
 
 
 HANDLERS = {"chat": receive_chat}
